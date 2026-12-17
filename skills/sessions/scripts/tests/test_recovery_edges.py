@@ -30,6 +30,8 @@ def logs(tmp_path, monkeypatch):
     cl = tmp_path / "claude"
     monkeypatch.setenv("CODEX_HOME", str(cx))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cl))
+    monkeypatch.setenv("GEMINI_HOME", str(tmp_path / "gemini"))
+    monkeypatch.setenv("AGY_HOME", str(tmp_path / "agy"))
     a = cl / "projects" / "original" / f"{CLAUDE_ID}.jsonl"
     b = cx / "sessions" / "2026" / "01" / "12" / f"rollout-sample-{CODEX_ID}.jsonl"
     a.parent.mkdir(parents=True)

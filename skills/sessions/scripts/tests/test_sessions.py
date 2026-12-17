@@ -13,8 +13,10 @@ import sessions
 
 @pytest.fixture(autouse=True)
 def isolated_codex(tmp_path_factory, monkeypatch):
-    """Never read the developer's real ~/.codex."""
+    """Never read the developer's real ~/.codex or ~/.gemini."""
     monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex-empty")))
+    monkeypatch.setenv("GEMINI_HOME", str(tmp_path_factory.mktemp("gemini-empty")))
+    monkeypatch.setenv("AGY_HOME", str(tmp_path_factory.mktemp("agy-empty")))
     monkeypatch.setattr(sessions, "ps_text", lambda: "")
 
 

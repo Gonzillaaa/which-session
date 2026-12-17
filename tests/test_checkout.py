@@ -13,7 +13,9 @@ def test_checkout_command_from_another_project(tmp_path):
     project = tmp_path / "demo"
     project.mkdir()
     env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"),
-           "CODEX_HOME": str(tmp_path / "codex")}
+           "CODEX_HOME": str(tmp_path / "codex"),
+           "GEMINI_HOME": str(tmp_path / "gemini"),
+           "AGY_HOME": str(tmp_path / "agy")}
     session_id = "11111111-2222-4333-8444-555555555555"
     log = Path(env["CLAUDE_CONFIG_DIR"]) / "projects" / "demo" / f"{session_id}.jsonl"
     log.parent.mkdir(parents=True)
@@ -39,7 +41,8 @@ def test_help_and_version_from_checkout_and_packaged_skill(tmp_path):
     shutil.copytree(ROOT / "skills" / "sessions", bundle)
     index = tmp_path / "codex" / "session_index.jsonl"
     index.mkdir(parents=True)  # Accessing session history would emit a diagnostic.
-    env = {**os.environ, "CODEX_HOME": str(index.parent), "CLAUDE_CONFIG_DIR": str(tmp_path / "claude")}
+    env = {**os.environ, "CODEX_HOME": str(index.parent), "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"),
+           "GEMINI_HOME": str(tmp_path / "gemini"), "AGY_HOME": str(tmp_path / "agy")}
     release = json.loads((bundle / "scripts/settings.json").read_text())["version"]
 
     def run(cmd, arg):

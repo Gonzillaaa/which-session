@@ -33,6 +33,8 @@ def history(tmp_path, monkeypatch):
         (project / f"{sid}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setenv("GEMINI_HOME", str(tmp_path / "gemini"))
+    monkeypatch.setenv("AGY_HOME", str(tmp_path / "agy"))
     monkeypatch.delenv("COLUMNS", raising=False)
 
 

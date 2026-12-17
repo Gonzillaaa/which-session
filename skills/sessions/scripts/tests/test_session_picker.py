@@ -157,14 +157,16 @@ def test_list_inspects_selected_copy_from_real_transcripts(tmp_path, command):
                   "timestamp": datetime.now(timezone.utc).isoformat()}
         (folder / f"{session_id}.jsonl").write_text(json.dumps(record) + "\n")
     output = keyboard_run([*CLI, command, "--all"], b"boats\r",
-                          env={"CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(tmp_path / "codex")})
+                          env={"CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(tmp_path / "codex"),
+                               "GEMINI_HOME": str(tmp_path / "gemini"), "AGY_HOME": str(tmp_path / "agy")})
     inspection = output.split(b"id: " + session_id.encode() + b"\r\n")[-1]
     assert b"folder: /work/boats" in inspection and b"title: Selected restore" in inspection
     assert b"cannot specify this file" in inspection and b"claude --resume" not in inspection
 
 
 def test_list_browses_past_the_print_limit_and_can_still_print_a_table(tmp_path):
-    env = {"CLAUDE_CONFIG_DIR": str(tmp_path / "claude"), "CODEX_HOME": str(tmp_path / "codex")}
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path / "claude"), "CODEX_HOME": str(tmp_path / "codex"),
+           "GEMINI_HOME": str(tmp_path / "gemini"), "AGY_HOME": str(tmp_path / "agy")}
     project = tmp_path / "claude/projects/demo"
     project.mkdir(parents=True)
     limit = json.loads((SCRIPTS / "settings.json").read_text())["limit"]
@@ -207,5 +209,6 @@ def test_preview_refreshes_when_the_selected_transcript_changes_or_disappears(tm
     steps = [(b"Last request: Initial", lambda: append("Ship the planes")),
              (b"Ship the planes", remove_transcript), (b"Cannot read transcript:", b"\x1b")]
     output = keyboard_run([*CLI, "list", "--all"], steps,
-                          env={"CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(tmp_path / "codex")})
+                          env={"CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(tmp_path / "codex"),
+                               "GEMINI_HOME": str(tmp_path / "gemini"), "AGY_HOME": str(tmp_path / "agy")})
     assert b"Cannot read transcript:" in output

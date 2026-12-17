@@ -13,8 +13,16 @@ def single_line(text):
     return " ".join(printable(text).split())
 
 
+def tool_name(row):
+    tool = row["tool"]
+    model = row.get("model")
+    if tool == "claude" and isinstance(model, str) and model and not model.lower().startswith("claude-"):
+        return f"{tool}/{single_line(model)}"
+    return tool
+
+
 def tool_label(row):
-    label = row["tool"]
+    label = tool_name(row)
     if row.get("background"):
         label += " (background)"
     if row.get("live"):

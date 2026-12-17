@@ -7,6 +7,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from transcript_gemini import agy_events, gemini_cwd, gemini_events, load_gemini_chat
+
 TITLES = {"custom-title": ("customTitle", 3), "ai-title": ("aiTitle", 2), "summary": ("summary", 1)}
 WRAPPER = re.compile(
     r"^<(system-reminder|command-(name|message|args)|local-command-[a-z]+|"
@@ -82,8 +84,11 @@ def action(name, args):
         patch = args.get("patch", args.get("input", "")) if isinstance(args, dict) else args
         if isinstance(patch, str):
             targets = re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): ([^\r\n]+)", patch, re.MULTILINE)
-    elif isinstance(args, dict) and tool in {"write", "edit", "multiedit", "notebookedit", "read"}:
-        path = args.get("file_path") or args.get("notebook_path")
+    elif isinstance(args, dict) and tool in {
+        "write", "edit", "multiedit", "notebookedit", "read",
+        "write_file", "edit_file", "read_file", "replace",
+    }:
+        path = args.get("file_path") or args.get("notebook_path") or args.get("Path") or args.get("path")
         if isinstance(path, str):
             targets = [path]
     return Action(name, tuple(dict.fromkeys(targets)))
@@ -97,6 +102,8 @@ class Transcript:
     title_rank: int = 0
     background: bool = False
     parent_id: str = ""
+    model: str = ""
+    session_id: str = ""
     first_user: str = ""
     last_user: str = ""
     active: float | None = None
@@ -107,6 +114,7 @@ class Transcript:
     turns: deque = field(default_factory=deque)
     pending: dict = field(default_factory=dict)
     last_action: Action | None = None
+    _pending_calls: deque = field(default_factory=deque, repr=False)
 
 
 def codex_outcome(data):
@@ -127,6 +135,12 @@ def codex_outcome(data):
 def events(rec, agent, log):
     """Yield (event kind, text/tool name, call id, input/result) in transcript order."""
     kind = rec.get("type")
+    if agent == "agy":
+        yield from agy_events(rec, log, outcome_cls=Outcome, wrapper_re=WRAPPER, visible_text_fn=visible_text)
+        return
+    if agent == "gemini":
+        yield from gemini_events(rec, log, outcome_cls=Outcome, wrapper_re=WRAPPER, visible_text_fn=visible_text)
+        return
     if agent == "claude":
         if rec.get("isSidechain"):
             return
@@ -141,6 +155,9 @@ def events(rec, agent, log):
         msg = rec.get("message")
         if not isinstance(msg, dict):
             return
+        model = msg.get("model")
+        if isinstance(model, str) and model.strip() and model.strip() != "<synthetic>":
+            log.model = model.strip()
         content = msg.get("content")
         text = visible_text(content, {"text"})
         if text and (kind != "user" or not WRAPPER.match(text)):
@@ -194,11 +211,54 @@ def apply_codex_header(log, header):
         log.parent_id = parent
 
 
-def scan(path, agent, *, pattern=None, cutoff=None, context=0, turns=0, undated=False):
+def _apply_event(log, state, stamp, kind, text, key, args, *, pattern, cutoff, context, inspect, undated):
+    when = timestamp(stamp)
+    if when is not None and (log.active is None or when > log.active):
+        log.active = when
+    if kind in {"user", "assistant"}:
+        if kind == "user":
+            log.first_user = log.first_user or text
+            log.last_user = text
+        if inspect:
+            log.turns.append((kind, text))
+        eligible = (undated and when is None) or (when is not None and cutoff is not None and when >= cutoff)
+        if pattern is not None and eligible and (
+                log.match_time is None or (when is not None and when >= log.match_time)):
+            hit = excerpt(text, pattern, context)
+            if hit:
+                log.match_time, log.match_role, log.match = when, kind, hit
+    elif inspect and kind == "call":
+        log.last_action = action(text, args)
+        last_call_id = key if isinstance(key, str) else None
+        state["last_call_id"] = last_call_id
+        if last_call_id and last_call_id not in state["outcomes"]:
+            log.pending[last_call_id] = log.last_action
+    elif inspect and kind == "result" and isinstance(key, str):
+        # Codex can record output and a separate structured completion
+        # in either order. A generic output never erases a known outcome.
+        previous = state["outcomes"].get(key)
+        if (previous is None or previous.failed is None
+                or (previous.exit_code is None and args.exit_code is not None)):
+            state["outcomes"][key] = args
+        log.pending.pop(key, None)
+
+
+def scan(path, agent, *, pattern=None, cutoff=None, context=0, turns=0, undated=False, project_map=None):
     log = Transcript(turns=deque(maxlen=turns))
     inspect = turns > 0
-    outcomes = {}
-    last_call_id = None
+    state = {"outcomes": {}, "last_call_id": None}
+    if agent == "gemini":
+        loaded = load_gemini_chat(path, log, project_map=project_map, outcome_cls=Outcome,
+                                  wrapper_re=WRAPPER, visible_text_fn=visible_text)
+        if loaded is not None:
+            for stamp, kind, text, key, args in loaded:
+                _apply_event(log, state, stamp, kind, text, key, args,
+                             pattern=pattern, cutoff=cutoff, context=context, inspect=inspect, undated=undated)
+            if log.last_action:
+                log.last_action.outcome = state["outcomes"].get(state["last_call_id"])
+            log.title = log.title or log.first_user or "(no text yet)"
+            return log
+        log.cwd = gemini_cwd(path, {}, project_map or {})
     owner_id = codex_session_id(path) if agent == "codex" else None
     found_owner = False
     unnamed_header = None
@@ -224,38 +284,13 @@ def scan(path, agent, *, pattern=None, cutoff=None, context=0, turns=0, undated=
                     elif not record_id and not found_owner and unnamed_header is None:
                         unnamed_header = header
                 continue
+            stamp = rec.get("timestamp") or rec.get("created_at")
             for kind, text, key, args in events(rec, agent, log):
-                when = timestamp(rec.get("timestamp"))
-                if when is not None and (log.active is None or when > log.active):
-                    log.active = when
-                if kind in {"user", "assistant"}:
-                    if kind == "user":
-                        log.first_user = log.first_user or text
-                        log.last_user = text
-                    if inspect:
-                        log.turns.append((kind, text))
-                    eligible = (undated and when is None) or (when is not None and cutoff is not None and when >= cutoff)
-                    if pattern is not None and eligible and (
-                            log.match_time is None or (when is not None and when >= log.match_time)):
-                        hit = excerpt(text, pattern, context)
-                        if hit:
-                            log.match_time, log.match_role, log.match = when, kind, hit
-                elif inspect and kind == "call":
-                    log.last_action = action(text, args)
-                    last_call_id = key if isinstance(key, str) else None
-                    if last_call_id and last_call_id not in outcomes:
-                        log.pending[last_call_id] = log.last_action
-                elif inspect and kind == "result" and isinstance(key, str):
-                    # Codex can record output and a separate structured completion
-                    # in either order. A generic output never erases a known outcome.
-                    previous = outcomes.get(key)
-                    if (previous is None or previous.failed is None
-                            or (previous.exit_code is None and args.exit_code is not None)):
-                        outcomes[key] = args
-                    log.pending.pop(key, None)
+                _apply_event(log, state, stamp, kind, text, key, args,
+                             pattern=pattern, cutoff=cutoff, context=context, inspect=inspect, undated=undated)
     if unnamed_header is not None:
         apply_codex_header(log, unnamed_header)
     if log.last_action:
-        log.last_action.outcome = outcomes.get(last_call_id)
+        log.last_action.outcome = state["outcomes"].get(state["last_call_id"])
     log.title = log.title or log.first_user or "(no text yet)"
     return log

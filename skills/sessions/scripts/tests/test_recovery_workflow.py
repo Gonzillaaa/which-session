@@ -18,6 +18,8 @@ def sample(request, tmp_path, monkeypatch):
     claude, codex = tmp_path / "claude", tmp_path / "codex"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
     monkeypatch.setenv("CODEX_HOME", str(codex))
+    monkeypatch.setenv("GEMINI_HOME", str(tmp_path / "gemini"))
+    monkeypatch.setenv("AGY_HOME", str(tmp_path / "agy"))
     path = (claude / "projects/demo" / (SID + ".jsonl") if agent == "claude" else
             codex / "sessions/2026/01/01" / ("rollout-test-" + SID + ".jsonl"))
     path.parent.mkdir(parents=True)
@@ -52,10 +54,13 @@ def test_activity_uses_latest_conversation_time_and_never_fresh_mtime(sample):
     assert json.loads(cli("list", "--days", "1", "--json")) == []
     emit("assistant", "current reply")
     emit("user", "out-of-order record", 29)
-    os.utime(path, (1000, 1000))
     row, = json.loads(cli("list", "--days", "1", "--json"))
     assert row["id"] == SID and row["live"] is False
     assert row["last_active"].startswith(datetime.now().strftime("%Y-%m-%d"))
+    os.utime(path, (1000, 1000))
+    assert json.loads(cli("list", "--days", "1", "--json")) == []
+    row, = json.loads(cli("list", "--days", "1", "--all", "--json"))
+    assert row["id"] == SID and row["last_active"].startswith(datetime.now().strftime("%Y-%m-%d"))
 
 
 def test_undated_activity_is_explicit(sample):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find, search and inspect local Claude Code and Codex transcripts. Read-only."""
+"""Find, search and inspect local Claude Code, Codex, Gemini CLI and Antigravity transcripts. Read-only."""
 import argparse
 import functools
 import json
@@ -23,11 +23,13 @@ if __name__ == "__main__":
 from session_groups import JobConfigError, configured_jobs, group_runs, recurring_job
 from session_picker import PickerError, choose_session
 from session_preview import describe_action, preview_lines, resume_guidance
-from session_table import print_terminal_table, print_wrapped, printable, single_line
+from session_table import print_terminal_table, print_wrapped, printable, single_line, tool_name
 from transcript import codex_session_id, scan
+from transcript_gemini import gemini_projects, gemini_session_id
 
 SETTINGS = json.loads(Path(__file__).with_name("settings.json").read_text())
 TEMP_PREFIXES = ("/private/var/folders/", "/var/folders/", "/private/tmp/", "/tmp/")
+_HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 @functools.lru_cache(maxsize=1)
@@ -83,6 +85,10 @@ def live_processes(ps):
             agent, flags = "codex", {"resume"}
         elif binary in {"claude", "claude.exe"}:
             agent, flags = "claude", {"--resume", "--session-id", "-r"}
+        elif binary in {"gemini", "gemini.js"}:
+            agent, flags = "gemini", {"--resume", "-r"}
+        elif binary in {"agy", "antigravity"}:
+            agent, flags = "agy", {"--conversation"}
         else:
             continue
         index = 1
@@ -103,6 +109,18 @@ def live_processes(ps):
     return found
 
 
+def gemini_dir():
+    return Path(os.environ.get("GEMINI_HOME") or Path.home() / ".gemini")
+
+
+def agy_brain_dir():
+    env = os.environ.get("AGY_HOME")
+    if env:
+        base = Path(env)
+        return base / "brain" if (base / "brain").is_dir() else base / "antigravity" / "brain"
+    return gemini_dir() / "antigravity" / "brain"
+
+
 def sources(source):
     if source in {"all", "claude"}:
         base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -111,6 +129,14 @@ def sources(source):
     if source in {"all", "codex"}:
         for path in (codex_dir() / "sessions").glob("*/*/*/rollout-*.jsonl"):
             yield "codex", codex_session_id(path), path
+    if source in {"all", "gemini"}:
+        tmp = gemini_dir() / "tmp"
+        for pattern in ("*/chats/*.json", "*/chats/*.jsonl"):
+            for path in tmp.glob(pattern):
+                yield "gemini", gemini_session_id(path), path
+    if source in {"all", "agy"}:
+        for path in agy_brain_dir().glob("*/.system_generated/logs/transcript.jsonl"):
+            yield "agy", path.parents[2].name, path
 
 
 def codex_dir():
@@ -138,17 +164,23 @@ def codex_names():
 def recent_rows(args, transcripts, *, pattern=None, grouped=False):
     rules = configured_jobs(SETTINGS) if grouped else ()
     cutoff = time.time() - args.days * 86400
-    names = codex_names() if args.source != "claude" else {}
+    names = codex_names() if args.source in {"all", "codex"} else {}
+    project_map = gemini_projects(gemini_dir()) if args.source in {"all", "gemini"} else {}
     live = live_processes(ps_text())
     rows = []
     unreadable = 0
     for agent, sid, path in transcripts:
         try:
             stat = path.stat()
-            log = scan(path, agent, pattern=pattern, cutoff=cutoff, context=SETTINGS["match_context"], undated=args.all)
+            if not args.all and stat.st_mtime < cutoff - 60:
+                continue
+            scan_kwargs = {"project_map": project_map} if agent == "gemini" else {}
+            log = scan(path, agent, pattern=pattern, cutoff=cutoff, context=SETTINGS["match_context"],
+                       undated=args.all, **scan_kwargs)
         except OSError:
             unreadable += 1
             continue
+        sid = log.session_id or sid
         if log.active is None:
             if not args.all:
                 continue
@@ -159,14 +191,19 @@ def recent_rows(args, transcripts, *, pattern=None, grouped=False):
         if not args.all and (not log.first_user or log.background or log.cwd.startswith(TEMP_PREFIXES)
                              or (agent == "claude" and path.parent.name.startswith(("-private-var-folders-", "-private-tmp-", "-tmp-")))):
             continue
-        folder = Path(log.cwd).name or (path.parent.name if agent == "claude" else "")
+        folder = Path(log.cwd).name
+        if not folder:
+            if agent == "claude":
+                folder = path.parent.name
+            elif agent == "gemini" and len(path.parents) > 1 and not _HEX64.fullmatch(path.parents[1].name):
+                folder = path.parents[1].name
         if args.here and log.cwd != os.getcwd():
             continue
         if args.folder.lower() not in (log.cwd or folder).lower():
             continue
         title = (names.get(sid) if agent == "codex" else None) or log.title
         row = {
-            "tool": agent, "id": sid, "title": title, "folder": folder, "cwd": log.cwd,
+            "tool": agent, "model": log.model or None, "id": sid, "title": title, "folder": folder, "cwd": log.cwd,
             "branch": log.branch, "background": log.background, "parent_id": log.parent_id or None,
             "last_user": log.last_user, "last_active": fmt_time(log.active), "activity_epoch": log.active,
             "mtime": stat.st_mtime, "size_kb": stat.st_size // 1024, "live": (agent, sid) in live,
@@ -244,7 +281,7 @@ def print_markdown_table(rows, pattern):
     for row in rows:
         title = clean(row["title"], SETTINGS["title_width"])
         mark = " (live)" if row["live"] else ""
-        tool = row["tool"] + (" (background)" if row["background"] else "")
+        tool = tool_name(row).replace("|", "/") + (" (background)" if row["background"] else "")
         snippet = (" " + row["match_role"] + ": " + clean(row["match"], SETTINGS["preview_width"]) + " |") if pattern else ""
         print(f"| {title}{mark} | {tool} | {row['folder']} | {row['last_active']} | `{row['id']}` |" + snippet)
 
@@ -257,12 +294,26 @@ def resume_command(agent, sid, cwd):
             return None
     except ValueError:
         return None
-    args = [agent, "--resume" if agent == "claude" else "resume", sid]
-    return f"cd -- {shlex.quote(cwd)} && {shlex.join(args)}"
+    flags = {"claude": ["--resume"], "codex": ["resume"], "gemini": ["--resume"], "agy": ["--conversation"]}
+    if agent not in flags:
+        return None
+    return f"cd -- {shlex.quote(cwd)} && {shlex.join([agent, *flags[agent], sid])}"
+
+
+def _matches_id(agent, sid, path, prefix):
+    if sid.startswith(prefix):
+        return True
+    if agent == "gemini" and prefix.startswith(sid):
+        try:
+            full_id = scan(path, agent).session_id or sid
+            return full_id.startswith(prefix)
+        except OSError:
+            return False
+    return False
 
 
 def cmd_tail(args):
-    candidates = [(a, s, p) for a, s, p in sources("all") if s.startswith(args.id)]
+    candidates = [(a, s, p) for a, s, p in sources("all") if _matches_id(a, s, p, args.id)]
     matches = candidates
     if args.file is not None:
         selected = os.path.abspath(args.file)
@@ -280,14 +331,18 @@ def cmd_tail(args):
     agent, sid, path = matches[0]
     same_host_copies = sum(1 for a, s, _ in candidates if (a, s) == (agent, sid)) > 1
     try:
-        log = scan(path, agent, turns=args.n)
+        scan_kwargs = {"project_map": gemini_projects(gemini_dir())} if agent == "gemini" else {}
+        log = scan(path, agent, turns=args.n, **scan_kwargs)
     except OSError as exc:
         print(f"Cannot inspect transcript: {exc}", file=sys.stderr)
         return 1
+    sid = log.session_id or sid
     live = not same_host_copies and (agent, sid) in live_processes(ps_text())
     name = (codex_names().get(sid) if agent == "codex" else None) or log.title
     print(f"id: {printable(sid)}\ntool: {agent}\nfolder: {printable(log.cwd)}\nbranch: {printable(log.branch)}"
           f"\ntitle: {clean(name, SETTINGS['title_width'])}")
+    if log.model:
+        print(f"model: {printable(log.model)}")
     if log.background:
         print("session kind: background")
     if log.parent_id:
@@ -349,7 +404,7 @@ def main(argv=None):
         command.add_argument("--folder", default="")
         command.add_argument("--here", action="store_true")
         command.add_argument("--all", action="store_true", help="include background, empty and undated sessions")
-        command.add_argument("--source", choices=["claude", "codex", "all"], default="all")
+        command.add_argument("--source", choices=["claude", "codex", "gemini", "agy", "all"], default="all")
         if name == "list":
             command.add_argument("--plain", action="store_true", help="print the session table and exit")
             command.add_argument("--ungrouped", action="store_true", help="show every recurring run separately")

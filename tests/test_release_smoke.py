@@ -22,7 +22,8 @@ def preview(tmp_path):
     directory = tmp_path / "demo history"
     result = run(sys.executable, DEMO, "--keep", directory, cwd=tmp_path)
     project = directory / "Paper plane's workshop"
-    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(directory / "claude"), CODEX_HOME=str(directory / "codex"))
+    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(directory / "claude"), CODEX_HOME=str(directory / "codex"),
+               GEMINI_HOME=str(directory / "gemini"), AGY_HOME=str(directory / "agy"))
     return directory, project, env, result.stdout
 
 
