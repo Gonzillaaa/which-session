@@ -23,7 +23,13 @@ if __name__ == "__main__":
 from session_groups import JobConfigError, configured_jobs, group_runs, recurring_job
 from session_picker import PickerError, choose_session
 from session_preview import describe_action, preview_lines, resume_guidance
-from session_table import print_terminal_table, print_wrapped, printable, single_line, tool_name
+from session_table import (
+    print_terminal_table,
+    print_wrapped,
+    printable,
+    single_line,
+    tool_name,
+)
 from transcript import codex_session_id, scan
 from transcript_gemini import gemini_projects, gemini_session_id
 
